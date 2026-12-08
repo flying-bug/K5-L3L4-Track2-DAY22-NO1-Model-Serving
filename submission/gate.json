@@ -1,6 +1,6 @@
 {
- "max_mean_kld": null,
- "min_same_top_pct": null,
- "max_vi_drop_pts": null,
- "why": ""
+ "max_mean_kld": 0.05,
+ "min_same_top_pct": 90,
+ "max_vi_drop_pts": 5,
+ "why": "Ngưỡng theo ví dụ của đề, chọn trước khi đo: KLD 0,05 và 90 % trùng top-1 là mức mà phân phối quant còn gần bản 16 bit; trợ lý vận hành chỉ chịu mất tối đa 5 điểm trên 30 task tiếng Việt."
 }
