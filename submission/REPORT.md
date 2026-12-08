@@ -19,7 +19,14 @@ Dùng llama-server với **Qwen3-0.6B-Q8_0**, **`-np 1`**, prompt đặt khối 
 Công thức: bytes/token = 2 (K và V) × layers × kv_heads × head_dim × 2 byte (f16). Qwen3-0.6B và 1.7B: **114.688 B** (28 × 8 × 128); 4B và 8B: **147.456 B** (36 × 8 × 128); 14B: **163.840 B** (40 × 8 × 128).
 Đối chiếu với llama-server (`-v`, `-c 4096`, `-np 1`, Qwen3-0.6B-Q4_K_M): KV f16 tính 448,00 MiB, server báo 448,00 MiB; KV q8_0 tính 238,00 MiB, server báo 238,00 MiB. **Lệch 0,00 %**: Qwen3 là attention GQA chuẩn, không sliding window, không layer tuyến tính, nên công thức đúng nguyên; q8_0 tốn 34 byte cho mỗi khối 32 giá trị (8,5 bit/giá trị).
 
-Số này cũng giải thích `-np 8` ở mục 4: `-c 32768` cần 3.584 MiB KV, cộng model thì vượt 3,4 GB VRAM còn trống, nên llama-server tự fit bằng cách đưa **0/29 layer** lên GPU (xem `results/logs/np8-probe.log`).
+Số này cũng giải thích `-np 8` ở mục 4: `-c 32768` cần 3.584 MiB KV, cộng model thì vượt 3,4 GB VRAM còn trống, nên llama-server tự fit bằng cách đưa **0/29 layer** lên GPU. Trích log `llama-server -m Qwen3-0.6B-Q8_0.gguf -c 32768 -np 8 -v` (log không commit):
+
+```
+llama_kv_cache: size = 3584.00 MiB (  4096 cells,  28 layers,  8/8 seqs), K (f16): 1792.00 MiB, V (f16): 1792.00 MiB
+common_params_fit_impl: projected to use 4214 MiB of device memory vs. 3365 MiB of free device memory
+common_params_fit_impl: cannot meet free memory target of 1024 MiB, need to reduce device memory by 1872 MiB
+load_tensors: offloaded 0/29 layers to GPU
+```
 
 ## 2 · Thứ tự prompt
 
@@ -51,7 +58,7 @@ Base logits tự tính từ Qwen3-0.6B-BF16 (8 chunk × 512 token, `data/logix/k
 | Qwen3-0.6B-Q8_0 | 0.60 | 203.5 ± 1.3 | 9477 ± 16 | 0.0008 | 97.4 | 0.999 | 23 | qua |
 | Qwen3-0.6B-BF16 | 1.12 | 129.2 ± 0.5 | 7307 ± 429 | 0 | 100.0 | 1.000 | 22 | qua (tham chiếu) |
 
-Quant tăng tốc **decode** rõ (129,2 → 203,5 → 242,2 t/s, gần tỉ lệ với số byte trọng số phải đọc mỗi token). **Prefill** Q4_K_M và Q8_0 gần như bằng nhau (9.298 vs 9.477 t/s, trong mức lệch chuẩn), tức hạ từ 8 xuống ~4,5 bit không làm prefill nhanh thêm vì prefill bị giới hạn bởi tính toán. BF16 prefill chậm hơn ~22 %: trên máy này kernel BF16 của Vulkan chậm hơn kernel lượng tử, nên khác với kỳ vọng "quant không tăng tốc prefill" ở bước BF16 → Q8_0. Q4_K_M tụt 20 điểm (16/30 so với 22/30) và trượt cả hai cửa. Q8_0 hơn BF16 một câu: 30 câu không đủ phân biệt chênh ±1.
+Quant tăng tốc **decode** rõ (129,2 → 203,5 → 242,2 t/s) vì mỗi token phải đọc ít byte trọng số hơn, nhưng không tỉ lệ thuận: file nhỏ đi 3 lần (1,12 → 0,37 GiB) mà decode chỉ nhanh 1,87 lần, vì với model 0,6B phần chi phí cố định (đọc KV, khởi chạy kernel, lớp embedding/output lớn của vocab 151k) chiếm tỉ trọng đáng kể. **Prefill** Q4_K_M và Q8_0 gần như bằng nhau (9.298 vs 9.477 t/s, trong mức lệch chuẩn), tức hạ từ 8 xuống ~4,5 bit không làm prefill nhanh thêm vì prefill bị giới hạn bởi tính toán. BF16 prefill chậm hơn ~22 %: trên máy này kernel BF16 của Vulkan chậm hơn kernel lượng tử, nên khác với kỳ vọng "quant không tăng tốc prefill" ở bước BF16 → Q8_0. Q4_K_M tụt 20 điểm (16/30 so với 22/30) và trượt cả hai cửa. Q8_0 hơn BF16 một câu: 30 câu không đủ phân biệt chênh ±1.
 
 ![Quant ladder](../results/quant.svg)
 
@@ -75,7 +82,7 @@ Knee đọc là rate cao nhất có p95 TTFT ≤ 2 s **và** hàng chờ không 
 - Model 0,6B, không phải 8B của đề; với 8B (5 GB Q4_K_M) model không vừa 4 GB VRAM, mỗi request lâu hơn nhiều nên knee thấp hơn hẳn và thứ tự các `-np` có thể khác.
 - Engine là bản Vulkan, không phải CUDA; số tốc độ (đặc biệt BF16) có thể khác với bản CUDA trên cùng GPU.
 - Laptop Windows có app khác chạy nền (Ollama, trình duyệt); GPU laptop có thể hạ xung khi nóng. Chỉ nên so trong cùng một lượt đo.
-- 20 request mỗi mức rate là ít: p95 của 20 giá trị là giá trị thứ 19, nên có răng cưa (như `-np 2` ở mức 2,03).
+- 20 request mỗi mức rate là ít: p95 của 20 giá trị là giá trị thứ 19, nên có răng cưa (như `-np 2`: mức 3 có p95 4,06 s, mức 4 lại 2,05 s).
 - Base logits KLD chỉ 8 chunk × 512 token văn bản LogiX tự sinh; 30 task tiếng Việt chỉ đủ thấy chênh lệch lớn.
 - Thí nghiệm trim-demo chỉ một mẫu mỗi bên. Cửa 2 (context dài) chưa đo.
 - `servekit/server.py`: trên Windows `Popen.send_signal(SIGINT)` báo lỗi nên đã sửa thành `terminate()` khi tắt server; không ảnh hưởng số đo.
